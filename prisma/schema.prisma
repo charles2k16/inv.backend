@@ -1,0 +1,899 @@
+// ============================================================================
+// Investment Platform — Prisma Schema
+// Phase 3 deliverable — companion document: 03-Database-Design.md
+// Datasource: PostgreSQL (14+)  |  ORM: Prisma
+//
+// Conventions:
+//   - All primary keys are UUID (gen_random_uuid() at the DB level in prod
+//     migrations; @default(uuid()) here is Prisma's client-side fallback —
+//     prefer DB-generated UUIDs via a migration edit: DEFAULT gen_random_uuid()).
+//   - All money columns are Decimal(14,2) — never Float/Int for currency.
+//   - All FK-bearing "who approved / who reviewed" columns point at
+//     AdminAccount, never at User — investor identity and staff identity
+//     are fully separate tables (see ADR in the design doc).
+//   - snake_case table names via @@map; camelCase in the Prisma Client API.
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ----------------------------------------------------------------------------
+// ENUMS
+// ----------------------------------------------------------------------------
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+  BANNED
+}
+
+enum KycStatus {
+  NOT_SUBMITTED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum InvestmentCategoryType {
+  FOREX
+  CRYPTO
+  AGRICULTURE
+}
+
+enum DistributionFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  END_OF_TERM
+}
+
+enum InvestmentStatus {
+  PENDING_PAYMENT
+  PENDING_APPROVAL
+  ACTIVE
+  COMPLETED
+  REJECTED
+  CANCELLED
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum WalletType {
+  INVESTMENT
+  REFERRAL
+  WITHDRAWABLE
+}
+
+enum TransactionType {
+  DEPOSIT
+  WITHDRAWAL
+  REFERRAL_BONUS
+  PROFIT_DISTRIBUTION
+  INVESTMENT_PURCHASE
+  INVESTMENT_COMPLETION
+  ADJUSTMENT
+  REFUND
+}
+
+enum TransactionStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REVERSED
+}
+
+enum DepositStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum WithdrawalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum NotificationCategory {
+  SYSTEM
+  INVESTMENT
+  WALLET
+  REFERRAL
+  ANNOUNCEMENT
+  FOREX_UPDATE
+  CRYPTO_UPDATE
+  FARM_UPDATE
+  MAINTENANCE
+}
+
+enum ReferralBonusStatus {
+  PENDING
+  PAID
+  VOID
+}
+
+enum DistributionRunStatus {
+  SUCCESS
+  FAILED
+  SKIPPED
+}
+
+enum PaymentProviderCode {
+  MTN_MOMO
+  VODAFONE_CASH
+  AIRTELTIGO_MONEY
+  PAYSTACK
+  FLUTTERWAVE
+  MANUAL
+}
+
+enum AdminStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum ReportFormat {
+  CSV
+  XLSX
+  PDF
+}
+
+enum FraudFlagStatus {
+  OPEN
+  REVIEWING
+  DISMISSED
+  CONFIRMED
+}
+
+// ----------------------------------------------------------------------------
+// IDENTITY & ACCESS — INVESTORS
+// ----------------------------------------------------------------------------
+
+model User {
+  id               String     @id @default(uuid())
+  firstName        String     @map("first_name")
+  lastName         String     @map("last_name")
+  mobileNumber     String     @unique @map("mobile_number")
+  dateOfBirth      DateTime   @map("date_of_birth") @db.Date
+  passwordHash     String     @map("password_hash")
+  status           UserStatus @default(ACTIVE)
+  kycStatus        KycStatus  @default(NOT_SUBMITTED) @map("kyc_status")
+  referralCode     String     @unique @map("referral_code")
+
+  mobileVerifiedAt DateTime?  @map("mobile_verified_at")
+  lastLoginAt      DateTime?  @map("last_login_at")
+
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
+
+  kycDocuments           KycDocument[]
+  sessions               Session[]
+  wallets                Wallet[]
+  investments            Investment[]
+  deposits               Deposit[]
+  withdrawals             Withdrawal[]
+  notificationRecipients NotificationRecipient[]
+  referralsSent           Referral[]              @relation("Referrer")
+  referredBy              Referral?               @relation("ReferredUser")
+  referralBonusesEarned   ReferralBonus[]         @relation("ReferralBonusReferrer")
+  deviceFingerprints      DeviceFingerprintUser[]
+  supportTickets          SupportTicket[]
+  fraudFlags              FraudFlag[]
+
+  @@index([status])
+  @@index([kycStatus])
+  @@index([createdAt])
+  @@map("users")
+}
+
+model KycDocument {
+  id              String        @id @default(uuid())
+  userId          String        @map("user_id")
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  documentType    String        @map("document_type") // GHANA_CARD, PASSPORT, VOTER_ID, DRIVERS_LICENSE
+  documentUrl     String        @map("document_url")  // object-storage key, never a public URL
+  status          KycStatus     @default(PENDING)
+  reviewedById    String?       @map("reviewed_by_id")
+  reviewedBy      AdminAccount? @relation("KycReviewer", fields: [reviewedById], references: [id])
+  rejectionReason String?       @map("rejection_reason")
+  submittedAt     DateTime      @default(now()) @map("submitted_at")
+  reviewedAt      DateTime?     @map("reviewed_at")
+
+  @@index([userId])
+  @@index([status])
+  @@map("kyc_documents")
+}
+
+// User-facing "manage devices" list. Source of truth for refresh-token
+// validity; a small Redis "revoked" set mirrors this for O(1) hot-path
+// checks at token-refresh time (see design doc, ADR-006 refinement).
+model Session {
+  id           String    @id @default(uuid())
+  userId       String    @map("user_id")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deviceLabel  String?   @map("device_label") // e.g. "Chrome on Android"
+  ipAddress    String?   @map("ip_address")
+  userAgent    String?   @map("user_agent")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  lastActiveAt DateTime  @default(now()) @map("last_active_at")
+  revokedAt    DateTime? @map("revoked_at")
+
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model RefreshToken {
+  id            String    @id @default(uuid())
+  sessionId     String    @map("session_id")
+  session       Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  tokenHash     String    @unique @map("token_hash") // never store the raw token
+  rotatedFromId String?   @map("rotated_from_id")     // chain of rotation, for forensic replay-detection
+  expiresAt     DateTime  @map("expires_at")
+  revokedAt     DateTime? @map("revoked_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([sessionId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// Fraud-detection primitive: correlates accounts sharing a device fingerprint
+// hash (computed client-side from canvas/webgl/UA signals, or server-side
+// from IP + UA combinations as a cheaper fallback).
+model DeviceFingerprint {
+  id              String   @id @default(uuid())
+  fingerprintHash String   @unique @map("fingerprint_hash")
+  firstSeenAt     DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt      DateTime @default(now()) @map("last_seen_at")
+
+  users DeviceFingerprintUser[]
+
+  @@map("device_fingerprints")
+}
+
+model DeviceFingerprintUser {
+  deviceFingerprintId String   @map("device_fingerprint_id")
+  userId              String   @map("user_id")
+  device              DeviceFingerprint @relation(fields: [deviceFingerprintId], references: [id], onDelete: Cascade)
+  user                User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  firstSeenAt         DateTime @default(now()) @map("first_seen_at")
+
+  @@id([deviceFingerprintId, userId])
+  @@map("device_fingerprint_users")
+}
+
+model FraudFlag {
+  id           String          @id @default(uuid())
+  userId       String          @map("user_id")
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type         String          // SHARED_DEVICE, SHARED_MOMO_NUMBER, SELF_REFERRAL_PATTERN, VELOCITY_ABUSE
+  details      Json
+  status       FraudFlagStatus @default(OPEN)
+  reviewedById String?         @map("reviewed_by_id")
+  reviewedBy   AdminAccount?   @relation("FraudReviewer", fields: [reviewedById], references: [id])
+  createdAt    DateTime        @default(now()) @map("created_at")
+  resolvedAt   DateTime?       @map("resolved_at")
+
+  @@index([userId])
+  @@index([status])
+  @@map("fraud_flags")
+}
+
+// ----------------------------------------------------------------------------
+// IDENTITY & ACCESS — ADMIN / RBAC
+// ----------------------------------------------------------------------------
+
+model AdminAccount {
+  id           String      @id @default(uuid())
+  firstName    String      @map("first_name")
+  lastName     String      @map("last_name")
+  email        String      @unique
+  passwordHash String      @map("password_hash")
+  status       AdminStatus @default(ACTIVE)
+  lastLoginAt  DateTime?   @map("last_login_at")
+  createdAt    DateTime    @default(now()) @map("created_at")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  roles               AdminRole[]
+  auditLogs            AuditLog[]         @relation("AuditActor")
+  reviewedDeposits     Deposit[]          @relation("DepositReviewer")
+  reviewedWithdrawals  Withdrawal[]       @relation("WithdrawalReviewer")
+  reviewedInvestments  Investment[]       @relation("InvestmentApprover")
+  reviewedKyc          KycDocument[]      @relation("KycReviewer")
+  publishedPosts       TransparencyPost[] @relation("PostPublisher")
+  createdPlans         InvestmentPlan[]   @relation("PlanCreator")
+  assignedTickets      SupportTicket[]    @relation("TicketAssignee")
+  reviewedFraudFlags   FraudFlag[]        @relation("FraudReviewer")
+  reportsGenerated     Report[]           @relation("ReportGenerator")
+  settingsUpdated      Setting[]          @relation("SettingUpdater")
+
+  @@map("admin_accounts")
+}
+
+model Role {
+  id          String   @id @default(uuid())
+  name        String   @unique // SUPER_ADMIN, OPERATIONS, FINANCE, SUPPORT, CONTENT
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  permissions RolePermission[]
+  admins      AdminRole[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String @id @default(uuid())
+  code        String @unique // e.g. "deposits:approve", "plans:edit", "users:ban"
+  description String?
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String @map("role_id")
+  permissionId String @map("permission_id")
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model AdminRole {
+  adminId    String   @map("admin_id")
+  roleId     String   @map("role_id")
+  admin      AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  role       Role         @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  assignedAt DateTime @default(now()) @map("assigned_at")
+
+  @@id([adminId, roleId])
+  @@map("admin_roles")
+}
+
+// ----------------------------------------------------------------------------
+// INVESTMENT CATALOG
+// ----------------------------------------------------------------------------
+
+model InvestmentCategory {
+  id          String                 @id @default(uuid())
+  type        InvestmentCategoryType @unique
+  name        String
+  description String
+  iconUrl     String?                @map("icon_url")
+  isActive    Boolean                @default(true) @map("is_active")
+
+  plans              InvestmentPlan[]
+  agricultureSectors AgricultureSector[]
+  transparencyPosts  TransparencyPost[]
+
+  @@map("investment_categories")
+}
+
+model AgricultureSector {
+  id                   String   @id @default(uuid())
+  categoryId           String   @map("category_id")
+  category             InvestmentCategory @relation(fields: [categoryId], references: [id])
+  name                 String   // Poultry, Vegetables, Cattle, Sheep, Goats, Pig Farming, Tubers,
+                                 // Rice, Fish Farming, Fruit Farming, Greenhouse, Corn, Cassava,
+                                 // Yam, Pepper, Tomatoes, Others
+  slug                 String   @unique
+  description          String
+  expectedDurationDays Int      @map("expected_duration_days")
+  images               String[]
+  videos               String[]
+  isActive             Boolean  @default(true) @map("is_active")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  plans   InvestmentPlan[]
+  updates AgricultureSectorUpdate[]
+
+  @@index([categoryId])
+  @@map("agriculture_sectors")
+}
+
+model AgricultureSectorUpdate {
+  id          String   @id @default(uuid())
+  sectorId    String   @map("sector_id")
+  sector      AgricultureSector @relation(fields: [sectorId], references: [id], onDelete: Cascade)
+  title       String
+  body        String
+  images      String[]
+  publishedAt DateTime @default(now()) @map("published_at")
+
+  @@index([sectorId])
+  @@map("agriculture_sector_updates")
+}
+
+// Every configurable financial rule (min/max, step, duration, return %,
+// distribution math, supported frequencies) lives here — never hardcoded
+// in application code. See design doc for the distribution formula.
+model InvestmentPlan {
+  id                  String              @id @default(uuid())
+  categoryId          String              @map("category_id")
+  category            InvestmentCategory  @relation(fields: [categoryId], references: [id])
+  agricultureSectorId String?             @map("agriculture_sector_id") // set only when category = AGRICULTURE
+  agricultureSector   AgricultureSector?  @relation(fields: [agricultureSectorId], references: [id])
+
+  name        String
+  description String
+
+  minAmount  Decimal @map("min_amount") @db.Decimal(14, 2)
+  maxAmount  Decimal @map("max_amount") @db.Decimal(14, 2)
+  stepAmount Decimal @default(100) @map("step_amount") @db.Decimal(14, 2)
+
+  durationDays             Int     @map("duration_days")
+  monthlyReturnPercent     Decimal @map("monthly_return_percent") @db.Decimal(6, 3) // 70.000 = 70%
+  distributionDaysPerMonth Int     @default(30) @map("distribution_days_per_month")
+  weeklyPayoutsPerMonth    Int     @default(4) @map("weekly_payouts_per_month")
+
+  supportedFrequencies DistributionFrequency[] @map("supported_frequencies")
+  riskLevel            RiskLevel               @default(MEDIUM) @map("risk_level")
+  isActive             Boolean                 @default(true) @map("is_active")
+
+  createdById String?       @map("created_by_id")
+  createdBy   AdminAccount? @relation("PlanCreator", fields: [createdById], references: [id])
+  adminNotes  String?       @map("admin_notes")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  investments Investment[]
+
+  @@index([categoryId])
+  @@index([isActive])
+  @@map("investment_plans")
+}
+
+// ----------------------------------------------------------------------------
+// INVESTMENTS
+// ----------------------------------------------------------------------------
+
+model Investment {
+  id     String @id @default(uuid())
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id])
+  planId String @map("plan_id")
+  plan   InvestmentPlan @relation(fields: [planId], references: [id])
+
+  amount                 Decimal               @db.Decimal(14, 2)
+  distributionFrequency  DistributionFrequency @map("distribution_frequency")
+  status                 InvestmentStatus      @default(PENDING_PAYMENT)
+
+  // Snapshots taken at purchase time so a later admin rate change never
+  // rewrites an already-running investment's terms (see design doc).
+  projectedMonthlyReturnPercent Decimal @map("projected_monthly_return_percent") @db.Decimal(6, 3)
+  projectedEarnings             Decimal @map("projected_earnings") @db.Decimal(14, 2)
+  actualEarningsToDate          Decimal @default(0) @map("actual_earnings_to_date") @db.Decimal(14, 2)
+  riskLevel                     RiskLevel @map("risk_level")
+
+  startDate DateTime? @map("start_date")
+  endDate   DateTime? @map("end_date")
+
+  approvedById String?       @map("approved_by_id")
+  approvedBy   AdminAccount? @relation("InvestmentApprover", fields: [approvedById], references: [id])
+  approvedAt   DateTime?     @map("approved_at")
+  adminNotes   String?       @map("admin_notes")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  deposits           Deposit[]
+  distributionLogs   DistributionLog[]
+  walletTransactions WalletTransaction[]
+  referralBonus      ReferralBonus?
+
+  @@index([userId, status])
+  @@index([planId, status])
+  @@index([status, endDate])
+  @@map("investments")
+}
+
+// ----------------------------------------------------------------------------
+// WALLETS & LEDGER
+// ----------------------------------------------------------------------------
+
+// One row per (user, walletType) — three wallets per user. `balance` is the
+// authoritative, immediately-spendable amount; `lockedBalance` covers funds
+// reserved against a pending withdrawal (see FR-060). Never read `balance`
+// from a cache when making a debit decision — always the live row, inside
+// the same DB transaction as the debit (see design doc ADR-009).
+model Wallet {
+  id            String     @id @default(uuid())
+  userId        String     @map("user_id")
+  user          User       @relation(fields: [userId], references: [id])
+  type          WalletType
+  balance       Decimal    @default(0) @db.Decimal(14, 2)
+  lockedBalance Decimal    @default(0) @map("locked_balance") @db.Decimal(14, 2)
+  createdAt     DateTime   @default(now()) @map("created_at")
+  updatedAt     DateTime   @updatedAt @map("updated_at")
+
+  transactions WalletTransaction[]
+  withdrawals  Withdrawal[]
+
+  @@unique([userId, type])
+  @@map("wallets")
+}
+
+// The single canonical ledger table. Consolidates what the brief lists as
+// both "Transactions" and "Wallet Transactions" into one append-only table —
+// every activity (deposit, withdrawal, referral bonus, distribution,
+// purchase, completion, adjustment, refund) is a WalletTransaction against
+// exactly one wallet. Kept as ONE table (not two) so there is a single
+// source of truth for "every activity generates a transaction" instead of
+// two ledgers that could drift out of sync.
+// NOTE: candidate for time-based partitioning at scale — see design doc §5.
+model WalletTransaction {
+  id       String  @id @default(uuid())
+  walletId String  @map("wallet_id")
+  wallet   Wallet  @relation(fields: [walletId], references: [id])
+
+  type   TransactionType
+  status TransactionStatus @default(COMPLETED)
+
+  amount        Decimal @db.Decimal(14, 2) // signed: positive = credit, negative = debit
+  balanceBefore Decimal @map("balance_before") @db.Decimal(14, 2)
+  balanceAfter  Decimal @map("balance_after") @db.Decimal(14, 2)
+
+  investmentId      String?           @map("investment_id")
+  investment        Investment?       @relation(fields: [investmentId], references: [id])
+  depositId         String?           @map("deposit_id")
+  deposit           Deposit?          @relation(fields: [depositId], references: [id])
+  withdrawalId      String?           @map("withdrawal_id")
+  withdrawal        Withdrawal?       @relation(fields: [withdrawalId], references: [id])
+  referralBonusId   String?           @map("referral_bonus_id")
+  referralBonus     ReferralBonus?    @relation(fields: [referralBonusId], references: [id])
+  distributionLogId String?           @map("distribution_log_id")
+  distributionLog   DistributionLog?  @relation(fields: [distributionLogId], references: [id])
+
+  description String?
+  createdById String?  @map("created_by_id") // admin id — set only for ADJUSTMENT / REFUND
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([walletId, createdAt])
+  @@index([type])
+  @@map("wallet_transactions")
+}
+
+// ----------------------------------------------------------------------------
+// DEPOSITS & WITHDRAWALS
+// ----------------------------------------------------------------------------
+
+model Deposit {
+  id           String      @id @default(uuid())
+  userId       String      @map("user_id")
+  user         User        @relation(fields: [userId], references: [id])
+  investmentId String?     @map("investment_id")
+  investment   Investment? @relation(fields: [investmentId], references: [id])
+
+  amount             Decimal             @db.Decimal(14, 2)
+  providerCode       PaymentProviderCode @map("provider_code")
+  providerReference  String?             @unique @map("provider_reference")
+  proofUrl           String?             @map("proof_url")
+  status             DepositStatus       @default(PENDING)
+
+  reviewedById    String?       @map("reviewed_by_id")
+  reviewedBy      AdminAccount? @relation("DepositReviewer", fields: [reviewedById], references: [id])
+  reviewedAt      DateTime?     @map("reviewed_at")
+  rejectionReason String?       @map("rejection_reason")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  walletTransactions WalletTransaction[]
+
+  @@index([userId, status])
+  @@index([status])
+  @@map("deposits")
+}
+
+model Withdrawal {
+  id       String @id @default(uuid())
+  userId   String @map("user_id")
+  user     User   @relation(fields: [userId], references: [id])
+  walletId String @map("wallet_id") // which wallet funds are debited from (WITHDRAWABLE or REFERRAL)
+  wallet   Wallet @relation(fields: [walletId], references: [id])
+
+  amount      Decimal           @db.Decimal(14, 2)
+  momoNumber  String            @map("momo_number")
+  network     String            // MTN, VODAFONE, AIRTELTIGO
+  accountName String            @map("account_name")
+  status      WithdrawalStatus  @default(PENDING)
+
+  reviewedById      String?       @map("reviewed_by_id")
+  reviewedBy        AdminAccount? @relation("WithdrawalReviewer", fields: [reviewedById], references: [id])
+  reviewedAt        DateTime?     @map("reviewed_at")
+  rejectionReason   String?       @map("rejection_reason")
+  paidAt            DateTime?     @map("paid_at")
+  providerReference String?       @map("provider_reference")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  walletTransactions WalletTransaction[]
+
+  @@index([userId, status])
+  @@index([status])
+  @@map("withdrawals")
+}
+
+// ----------------------------------------------------------------------------
+// REFERRALS
+// ----------------------------------------------------------------------------
+
+// One row per referred signup. `level` defaults to 1 and is unused by V1
+// business logic (bonus is single-level only, per confirmed decision) but
+// is modeled now — see Phase 1 Open Question 2 — so a future multi-level
+// referral feature doesn't require a schema migration on a huge table.
+model Referral {
+  id               String   @id @default(uuid())
+  referrerId       String   @map("referrer_id")
+  referrer         User     @relation("Referrer", fields: [referrerId], references: [id])
+  referredUserId   String   @unique @map("referred_user_id")
+  referredUser     User     @relation("ReferredUser", fields: [referredUserId], references: [id])
+  referralCodeUsed String   @map("referral_code_used")
+  level            Int      @default(1)
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  bonus ReferralBonus?
+
+  @@index([referrerId])
+  @@map("referrals")
+}
+
+// referralId is UNIQUE — this is the DB-level enforcement of "pays once,
+// on the first approved investment only" (confirmed business rule).
+// investmentId is also UNIQUE — a given investment can trigger at most one
+// referral bonus, and since it's tied 1:1 to the *referral* record (not
+// re-evaluated on every subsequent investment), later investments by the
+// same referred user never create a second row here.
+model ReferralBonus {
+  id           String   @id @default(uuid())
+  referralId   String   @unique @map("referral_id")
+  referral     Referral @relation(fields: [referralId], references: [id])
+  referrerId   String   @map("referrer_id")
+  referrer     User     @relation("ReferralBonusReferrer", fields: [referrerId], references: [id])
+  investmentId String   @unique @map("investment_id")
+  investment   Investment @relation(fields: [investmentId], references: [id])
+
+  amount            Decimal             @db.Decimal(14, 2)
+  percentageApplied Decimal             @map("percentage_applied") @db.Decimal(5, 2) // snapshot, default 20.00
+  status            ReferralBonusStatus @default(PENDING)
+  paidAt            DateTime?           @map("paid_at")
+  createdAt         DateTime            @default(now()) @map("created_at")
+
+  walletTransactions WalletTransaction[]
+
+  @@map("referral_bonuses")
+}
+
+// ----------------------------------------------------------------------------
+// PROFIT DISTRIBUTION
+// ----------------------------------------------------------------------------
+
+// One row per (investment, period). `jobId` mirrors the BullMQ idempotency
+// key (see design doc ADR-008) and is UNIQUE at the DB level as a second
+// line of defense against double-payment even if the queue layer somehow
+// re-delivered a job. `(investmentId, periodKey)` is also unique for the
+// same reason, queryable independent of the job system.
+// NOTE: candidate for time-based partitioning at scale — see design doc §5.
+model DistributionLog {
+  id           String                @id @default(uuid())
+  investmentId String                @map("investment_id")
+  investment   Investment            @relation(fields: [investmentId], references: [id])
+  periodKey    String                @map("period_key") // "2026-07-15" | "2026-W29" | "2026-07"
+  frequency    DistributionFrequency
+  amount       Decimal               @db.Decimal(14, 2)
+  status       DistributionRunStatus @default(SUCCESS)
+  errorMessage String?               @map("error_message")
+  jobId        String                @unique @map("job_id")
+  createdAt    DateTime              @default(now()) @map("created_at")
+
+  walletTransactions WalletTransaction[]
+
+  @@unique([investmentId, periodKey])
+  @@index([status])
+  @@index([createdAt])
+  @@map("distribution_logs")
+}
+
+// ----------------------------------------------------------------------------
+// NOTIFICATIONS
+// ----------------------------------------------------------------------------
+
+// Content and per-recipient state are split so a broadcast to 500,000 users
+// writes ONE Notification row + 500,000 small NotificationRecipient rows
+// (bulk-inserted), instead of duplicating title/body 500,000 times.
+model Notification {
+  id          String               @id @default(uuid())
+  title       String
+  body        String
+  category    NotificationCategory
+  isBroadcast Boolean              @default(false) @map("is_broadcast")
+  createdAt   DateTime             @default(now()) @map("created_at")
+
+  recipients NotificationRecipient[]
+
+  @@index([category])
+  @@map("notifications")
+}
+
+model NotificationRecipient {
+  id             String       @id @default(uuid())
+  notificationId String       @map("notification_id")
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         String       @map("user_id")
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isRead         Boolean      @default(false) @map("is_read")
+  isArchived     Boolean      @default(false) @map("is_archived")
+  isPinned       Boolean      @default(false) @map("is_pinned")
+  readAt         DateTime?    @map("read_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@unique([notificationId, userId])
+  @@index([userId, isRead])
+  @@index([userId, isArchived])
+  @@map("notification_recipients")
+}
+
+// ----------------------------------------------------------------------------
+// TRANSPARENCY CENTER
+// ----------------------------------------------------------------------------
+
+model TransparencyPost {
+  id            String              @id @default(uuid())
+  categoryId    String?             @map("category_id")
+  category      InvestmentCategory? @relation(fields: [categoryId], references: [id])
+  title         String
+  body          String
+  postType      String              @map("post_type") // REPORT, PHOTO, VIDEO, PERFORMANCE_SUMMARY, MONTHLY_STATEMENT, ANNOUNCEMENT
+  mediaUrls     String[]            @map("media_urls")
+  publishedById String?             @map("published_by_id")
+  publishedBy   AdminAccount?       @relation("PostPublisher", fields: [publishedById], references: [id])
+  publishedAt   DateTime            @default(now()) @map("published_at")
+
+  @@index([categoryId])
+  @@index([publishedAt])
+  @@map("transparency_posts")
+}
+
+// ----------------------------------------------------------------------------
+// PLATFORM SETTINGS
+// ----------------------------------------------------------------------------
+
+// Global, admin-editable key/value config: default referral %, withdrawal
+// minimum, OTP expiry seconds, default distribution days/month, maintenance
+// mode flag, enabled payment providers, etc. Read through the Redis hot
+// cache (ADR-009) with a short TTL since these change rarely but are read
+// on nearly every request path (e.g., referral % on every bonus calc).
+model Setting {
+  key         String        @id
+  value       Json
+  description String?
+  updatedById String?       @map("updated_by_id")
+  updatedBy   AdminAccount? @relation("SettingUpdater", fields: [updatedById], references: [id])
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+// ----------------------------------------------------------------------------
+// REPORTING
+// ----------------------------------------------------------------------------
+
+model Report {
+  id            String       @id @default(uuid())
+  type          String       @map("type") // DAILY, WEEKLY, MONTHLY, REVENUE, INVESTMENT, REFERRAL, WITHDRAWAL, GROWTH, RETENTION
+  format        ReportFormat
+  periodStart   DateTime     @map("period_start")
+  periodEnd     DateTime     @map("period_end")
+  fileUrl       String       @map("file_url") // object-storage key
+  generatedById String?      @map("generated_by_id")
+  generatedBy   AdminAccount? @relation("ReportGenerator", fields: [generatedById], references: [id])
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  @@index([type, periodStart])
+  @@map("reports")
+}
+
+// ----------------------------------------------------------------------------
+// SUPPORT
+// ----------------------------------------------------------------------------
+
+model SupportTicket {
+  id           String       @id @default(uuid())
+  userId       String       @map("user_id")
+  user         User         @relation(fields: [userId], references: [id])
+  subject      String
+  status       TicketStatus @default(OPEN)
+  assignedToId String?      @map("assigned_to_id")
+  assignedTo   AdminAccount? @relation("TicketAssignee", fields: [assignedToId], references: [id])
+  createdAt    DateTime     @default(now()) @map("created_at")
+  closedAt     DateTime?    @map("closed_at")
+
+  messages TicketMessage[]
+
+  @@index([userId])
+  @@index([status])
+  @@map("support_tickets")
+}
+
+model TicketMessage {
+  id             String        @id @default(uuid())
+  ticketId       String        @map("ticket_id")
+  ticket         SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorType     String        @map("author_type") // USER | ADMIN
+  authorId       String        @map("author_id")
+  body           String
+  attachmentUrls String[]      @map("attachment_urls")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  @@index([ticketId])
+  @@map("ticket_messages")
+}
+
+// ----------------------------------------------------------------------------
+// AUDIT & ACTIVITY LOGS
+// ----------------------------------------------------------------------------
+
+// Immutable, compliance-critical trail of every ADMIN mutation. Written
+// inside the same DB transaction as the mutation it records (see design
+// doc FR-081). No FK is placed FROM other tables INTO this one — see
+// design doc §5 partitioning trade-off notes.
+model AuditLog {
+  id          String       @id @default(uuid())
+  actorId     String       @map("actor_id")
+  actor       AdminAccount @relation("AuditActor", fields: [actorId], references: [id])
+  action      String       // "deposit.approve", "plan.update_rate", "user.ban", ...
+  entityType  String       @map("entity_type")
+  entityId    String       @map("entity_id")
+  beforeState Json?        @map("before_state")
+  afterState  Json?        @map("after_state")
+  ipAddress   String?      @map("ip_address")
+  createdAt   DateTime     @default(now()) @map("created_at")
+
+  @@index([entityType, entityId])
+  @@index([actorId, createdAt])
+  @@map("audit_logs")
+}
+
+// Broader, lower-stakes activity trail (logins, page views of note,
+// password-reset requests) for both investors and admins. Higher volume,
+// lower retention requirement than AuditLog.
+model ActivityLog {
+  id        String   @id @default(uuid())
+  actorType String   @map("actor_type") // USER | ADMIN
+  actorId   String   @map("actor_id")
+  action    String   // "login", "logout", "otp_requested", "viewed_investment", ...
+  metadata  Json?
+  ipAddress String?  @map("ip_address")
+  userAgent String?  @map("user_agent")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([actorId, createdAt])
+  @@index([action])
+  @@map("activity_logs")
+}
