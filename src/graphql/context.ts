@@ -11,6 +11,8 @@ export type GraphQLContext = {
   user?: AuthenticatedUser;
   admin?: AuthenticatedAdmin;
   loaders: {
+    userById: DataLoader<string, any>;
+    investmentById: DataLoader<string, any>;
     investmentPlanById: DataLoader<string, any>;
     investmentCategoryById: DataLoader<string, any>;
   };
@@ -47,6 +49,16 @@ export async function createContext({ req }: { req: Request }): Promise<GraphQLC
     user,
     admin,
     loaders: {
+      userById: new DataLoader(async (ids: readonly string[]) => {
+        const rows = await prisma.user.findMany({ where: { id: { in: [...ids] } } });
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        return ids.map((id) => byId.get(id) ?? null);
+      }),
+      investmentById: new DataLoader(async (ids: readonly string[]) => {
+        const rows = await prisma.investment.findMany({ where: { id: { in: [...ids] } } });
+        const byId = new Map(rows.map((r) => [r.id, r]));
+        return ids.map((id) => byId.get(id) ?? null);
+      }),
       investmentPlanById: new DataLoader(async (ids: readonly string[]) => {
         const rows = await prisma.investmentPlan.findMany({ where: { id: { in: [...ids] } } });
         const byId = new Map(rows.map((r) => [r.id, r]));

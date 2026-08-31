@@ -10,6 +10,8 @@ export const depositsTypeDefs = /* GraphQL */ `
     status: DepositStatus!
     rejectionReason: String
     createdAt: DateTime!
+    user: User!
+    investment: Investment
   }
 
   type ApproveDepositPayload { success: Boolean! deposit: Deposit investment: Investment errors: [UserError!]! }

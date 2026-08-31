@@ -6,7 +6,7 @@ const envSchema = z.object({
   REDIS_URL: z.string().min(1),
   JWT_ACCESS_SECRET: z.string().min(16),
   JWT_REFRESH_SECRET: z.string().min(16),
-  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().default(900),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().default(172800),
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().default(30),
   OTP_TTL_SECONDS: z.coerce.number().default(300),
   PORT: z.coerce.number().default(4000),

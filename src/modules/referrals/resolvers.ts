@@ -1,12 +1,9 @@
 import Decimal from 'decimal.js';
 import { prisma } from '../../lib/prisma.js';
 import type { GraphQLContext } from '../../graphql/context.js';
+import { debitWallet } from '../wallets/service.js';
+import type { UserError } from '../../errors/AppError.js';
 
-// Read-side companion to service.ts (which only exposes the write-path
-// helpers used during registration/deposit-approval). "lastInitial" instead
-// of a referred user's full name is deliberate — see Phase 4's
-// ReferredUserSummary design: a referrer never sees a referred user's full
-// identity, only enough to recognise who they invited.
 export const referralsResolvers = {
   Query: {
     myReferralDashboard: async (_: unknown, __: unknown, ctx: GraphQLContext) => {
@@ -56,6 +53,61 @@ export const referralsResolvers = {
         bonus: r.bonus,
         createdAt: r.createdAt,
       }));
+    },
+    adminReferrals: () =>
+      prisma.referral.findMany({
+        include: { referrer: true, referredUser: true, bonus: true },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      }),
+  },
+  Mutation: {
+    voidReferralBonus: async (_: unknown, { bonusId, reason }: any, ctx: GraphQLContext) => {
+      const bonus = await prisma.referralBonus.findUnique({ where: { id: bonusId } });
+      if (!bonus) {
+        return { success: false as const, errors: [{ code: 'NOT_FOUND', message: 'Bonus not found.' }] };
+      }
+      if (bonus.status === 'VOID') {
+        return { success: false as const, errors: [{ code: 'ALREADY_VOIDED', message: 'Bonus already voided.' }] };
+      }
+
+      try {
+        await prisma.$transaction(async (tx) => {
+          const wallet = await tx.wallet.findUniqueOrThrow({
+            where: { userId_type: { userId: bonus.referrerId, type: 'REFERRAL' } },
+          });
+          const debit = await debitWallet(tx, {
+            walletId: wallet.id,
+            amount: bonus.amount.toString(),
+            type: 'ADJUSTMENT',
+            description: `Voided referral bonus: ${reason}`,
+            refs: { referralBonusId: bonus.id },
+            createdById: ctx.admin!.id,
+          });
+          if (!debit.ok) throw new Error('INSUFFICIENT_FUNDS');
+
+          await tx.referralBonus.update({ where: { id: bonusId }, data: { status: 'VOID' } });
+          await tx.auditLog.create({
+            data: {
+              actorId: ctx.admin!.id,
+              action: 'referral_bonus.void',
+              entityType: 'ReferralBonus',
+              entityId: bonusId,
+              beforeState: { status: bonus.status, amount: bonus.amount.toString() },
+              afterState: { status: 'VOID', reason },
+            },
+          });
+        });
+        return { success: true as const, errors: [] as UserError[] };
+      } catch (e: any) {
+        if (e?.message === 'INSUFFICIENT_FUNDS') {
+          return {
+            success: false as const,
+            errors: [{ code: 'INSUFFICIENT_FUNDS', message: 'Referrer wallet cannot cover the void debit.' }],
+          };
+        }
+        throw e;
+      }
     },
   },
 };

@@ -9,6 +9,17 @@ import { depositsTypeDefs, depositsResolvers } from '../modules/deposits/index.j
 import { withdrawalsTypeDefs, withdrawalsResolvers } from '../modules/withdrawals/index.js';
 import { walletsTypeDefs, walletsResolvers } from '../modules/wallets/index.js';
 import { referralsTypeDefs, referralsResolvers } from '../modules/referrals/index.js';
+import { adminTypeDefs, adminResolvers } from '../modules/admin/index.js';
+import { usersTypeDefs, usersResolvers } from '../modules/users/index.js';
+import { kycTypeDefs, kycResolvers } from '../modules/kyc/index.js';
+import { settingsTypeDefs, settingsResolvers } from '../modules/settings/index.js';
+import { supportTypeDefs, supportResolvers } from '../modules/support/index.js';
+import { fraudTypeDefs, fraudResolvers } from '../modules/fraud/index.js';
+import { notificationsTypeDefs, notificationsResolvers } from '../modules/notifications/index.js';
+import { transparencyTypeDefs, transparencyResolvers } from '../modules/transparency/index.js';
+import { reportsTypeDefs, reportsResolvers } from '../modules/reports/index.js';
+import { rbacTypeDefs, rbacResolvers } from '../modules/rbac/index.js';
+import { catalogTypeDefs, catalogResolvers } from '../modules/catalog/index.js';
 
 // Bare `type Query` / `type Mutation` (no braces) is valid SDL — the
 // GraphQL grammar's FieldsDefinition is optional on a type declaration.
@@ -50,6 +61,17 @@ export function buildSchema() {
     withdrawalsTypeDefs,
     walletsTypeDefs,
     referralsTypeDefs,
+    adminTypeDefs,
+    usersTypeDefs,
+    kycTypeDefs,
+    settingsTypeDefs,
+    supportTypeDefs,
+    fraudTypeDefs,
+    notificationsTypeDefs,
+    transparencyTypeDefs,
+    reportsTypeDefs,
+    rbacTypeDefs,
+    catalogTypeDefs,
   ]);
 
   const resolvers = mergeResolvers([
@@ -60,6 +82,17 @@ export function buildSchema() {
     withdrawalsResolvers,
     walletsResolvers,
     referralsResolvers,
+    adminResolvers,
+    usersResolvers,
+    kycResolvers,
+    settingsResolvers,
+    supportResolvers,
+    fraudResolvers,
+    notificationsResolvers,
+    transparencyResolvers,
+    reportsResolvers,
+    rbacResolvers,
+    catalogResolvers,
   ]);
 
   const schema = makeExecutableSchema({ typeDefs, resolvers });

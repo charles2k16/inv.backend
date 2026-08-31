@@ -21,6 +21,7 @@ export const authResolvers = {
     resetPassword: (_: unknown, { input }: any) =>
       authService.resetPassword(input.mobileNumber, input.otpCode, input.newPassword),
     refreshAccessToken: (_: unknown, { refreshToken }: any) => authService.refreshAccessToken(refreshToken),
+    refreshAdminAccessToken: (_: unknown, { refreshToken }: any) => authService.refreshAdminAccessToken(refreshToken),
     updateProfile: (_: unknown, { input }: any, ctx: GraphQLContext) => {
       if (!ctx.user) throw new AppError('UNAUTHENTICATED', 'Not authenticated.');
       return authService.updateProfile(ctx.user.id, input);
@@ -30,6 +31,37 @@ export const authResolvers = {
       const targetSessionId = sessionId ?? ctx.user.sessionId;
       if (!targetSessionId) throw new AppError('VALIDATION_ERROR', 'No session to log out of.');
       return authService.logout(targetSessionId);
+    },
+  },
+  // Prisma returns AdminRole / RolePermission join rows; GraphQL expects the
+  // nested Role / Permission objects. Unwrap here so every AdminAccount /
+  // Role payload (login, me, lists) stays shape-correct without mapping in
+  // each service method.
+  AdminAccount: {
+    roles: (admin: { roles?: Array<{ role?: unknown } | Record<string, unknown>> }) => {
+      const rows = admin.roles ?? [];
+      return rows.map((row) => ('role' in row && row.role ? row.role : row));
+    },
+    permissions: (admin: any) => {
+      if (Array.isArray(admin.permissions) && typeof admin.permissions[0] === 'string') {
+        return admin.permissions;
+      }
+      const roles = admin.roles ?? [];
+      return Array.from(
+        new Set(
+          roles.flatMap((ar: any) => {
+            const role = ar.role ?? ar;
+            const perms = role.permissions ?? [];
+            return perms.map((rp: any) => (rp.permission ? rp.permission.code : rp.code)).filter(Boolean);
+          }),
+        ),
+      );
+    },
+  },
+  Role: {
+    permissions: (role: { permissions?: Array<{ permission?: unknown } | Record<string, unknown>> }) => {
+      const rows = role.permissions ?? [];
+      return rows.map((row) => ('permission' in row && row.permission ? row.permission : row));
     },
   },
 };

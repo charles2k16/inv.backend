@@ -29,6 +29,9 @@ export const authTypeDefs = /* GraphQL */ `
     email: String!
     status: AdminStatus!
     roles: [Role!]!
+    permissions: [String!]!
+    lastLoginAt: DateTime
+    createdAt: DateTime!
   }
 
   input RegisterInput {
@@ -71,6 +74,7 @@ export const authTypeDefs = /* GraphQL */ `
     forgotPassword(mobileNumber: String!): RequestOtpPayload! @auth(requires: ["public"])
     resetPassword(input: ResetPasswordInput!): ResetPasswordPayload! @auth(requires: ["public"])
     refreshAccessToken(refreshToken: String!): RefreshTokenPayload! @auth(requires: ["public"])
+    refreshAdminAccessToken(refreshToken: String!): RefreshTokenPayload! @auth(requires: ["public"])
     logout(sessionId: ID): SimplePayload! @auth(requires: ["investor"])
     updateProfile(input: UpdateProfileInput!): UpdateProfilePayload! @auth(requires: ["investor"])
   }

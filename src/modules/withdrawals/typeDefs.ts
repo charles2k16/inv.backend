@@ -12,6 +12,7 @@ export const withdrawalsTypeDefs = /* GraphQL */ `
     rejectionReason: String
     paidAt: DateTime
     createdAt: DateTime!
+    user: User!
   }
 
   input RequestWithdrawalInput {

@@ -112,9 +112,49 @@ export async function adminLogin(email: string, password: string) {
   );
 
   const accessToken = signAccessToken({ sub: admin.id, aud: 'admin', permissions });
+  const { raw: refreshToken, hash: refreshHash } = generateRefreshToken();
+  const refreshTtlSeconds = env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60;
+  await redis.set(`admin-refresh:${refreshHash}`, admin.id, 'EX', refreshTtlSeconds);
+
   await prisma.adminAccount.update({ where: { id: admin.id }, data: { lastLoginAt: new Date() } });
 
-  return { success: true as const, accessToken, refreshToken: null as string | null, admin, errors: [] as UserError[] };
+  return {
+    success: true as const,
+    accessToken,
+    refreshToken,
+    admin,
+    errors: [] as UserError[],
+  };
+}
+
+export async function refreshAdminAccessToken(rawRefreshToken: string) {
+  const tokenHash = hashRefreshToken(rawRefreshToken);
+  const adminId = await redis.get(`admin-refresh:${tokenHash}`);
+  if (!adminId) {
+    return { success: false as const, errors: [{ code: 'INVALID_REFRESH_TOKEN', message: 'Please log in again.' }] };
+  }
+
+  const admin = await prisma.adminAccount.findUnique({
+    where: { id: adminId },
+    include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } },
+  });
+  if (!admin || admin.status !== 'ACTIVE') {
+    await redis.del(`admin-refresh:${tokenHash}`);
+    return { success: false as const, errors: [{ code: 'INVALID_REFRESH_TOKEN', message: 'Please log in again.' }] };
+  }
+
+  const permissions = Array.from(
+    new Set(admin.roles.flatMap((ar) => ar.role.permissions.map((rp) => rp.permission.code))),
+  );
+
+  // Rotate: invalidate old refresh, issue new pair.
+  await redis.del(`admin-refresh:${tokenHash}`);
+  const accessToken = signAccessToken({ sub: admin.id, aud: 'admin', permissions });
+  const { raw: refreshToken, hash: refreshHash } = generateRefreshToken();
+  const refreshTtlSeconds = env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60;
+  await redis.set(`admin-refresh:${refreshHash}`, admin.id, 'EX', refreshTtlSeconds);
+
+  return { success: true as const, accessToken, refreshToken, errors: [] as UserError[] };
 }
 
 export async function refreshAccessToken(rawRefreshToken: string) {

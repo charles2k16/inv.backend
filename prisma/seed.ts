@@ -119,7 +119,10 @@ async function main() {
   const devAdminPasswordHash = await argon2.hash('ChangeMe123!', { type: argon2.argon2id });
   const devAdmin = await prisma.adminAccount.upsert({
     where: { email: 'admin@platform.local' },
-    update: {},
+    // Always reset the known local password on re-seed so a prior bad
+    // hash (or a partial seed) does not leave you locked out of the
+    // documented ChangeMe123! credentials.
+    update: { passwordHash: devAdminPasswordHash, status: 'ACTIVE' },
     create: { firstName: 'Dev', lastName: 'Admin', email: 'admin@platform.local', passwordHash: devAdminPasswordHash },
   });
   await prisma.adminRole.upsert({
@@ -128,8 +131,93 @@ async function main() {
     create: { adminId: devAdmin.id, roleId: superAdminRole.id },
   });
 
+  // ---- Demo investor + pending deposit so admin queues aren't empty ----
+  const demoPasswordHash = await argon2.hash('Investor123!', { type: argon2.argon2id });
+  const demoUser = await prisma.user.upsert({
+    where: { mobileNumber: '233200000001' },
+    update: {},
+    create: {
+      firstName: 'Ama',
+      lastName: 'Mensah',
+      mobileNumber: '233200000001',
+      dateOfBirth: new Date('1995-06-15'),
+      passwordHash: demoPasswordHash,
+      referralCode: 'DEMOAMAA',
+      status: 'ACTIVE',
+      kycStatus: 'PENDING',
+      mobileVerifiedAt: new Date(),
+    },
+  });
+  for (const type of ['INVESTMENT', 'REFERRAL', 'WITHDRAWABLE'] as const) {
+    await prisma.wallet.upsert({
+      where: { userId_type: { userId: demoUser.id, type } },
+      update: {},
+      create: { userId: demoUser.id, type, balance: type === 'WITHDRAWABLE' ? 250 : 0, lockedBalance: 0 },
+    });
+  }
+
+  const pendingInvestment = await prisma.investment.upsert({
+    where: { id: 'seed-demo-investment-pending' },
+    update: {},
+    create: {
+      id: 'seed-demo-investment-pending',
+      userId: demoUser.id,
+      planId: 'seed-forex-standard',
+      amount: 1000,
+      distributionFrequency: 'MONTHLY',
+      status: 'PENDING_PAYMENT',
+      projectedMonthlyReturnPercent: 20,
+      projectedEarnings: 200,
+      riskLevel: 'MEDIUM',
+    },
+  });
+  await prisma.deposit.upsert({
+    where: { id: 'seed-demo-deposit-pending' },
+    update: {},
+    create: {
+      id: 'seed-demo-deposit-pending',
+      userId: demoUser.id,
+      investmentId: pendingInvestment.id,
+      amount: 1000,
+      providerCode: 'MTN_MOMO',
+      providerReference: 'SEED-MOMO-001',
+      status: 'PENDING',
+    },
+  });
+
+  const withdrawable = await prisma.wallet.findUniqueOrThrow({
+    where: { userId_type: { userId: demoUser.id, type: 'WITHDRAWABLE' } },
+  });
+  await prisma.withdrawal.upsert({
+    where: { id: 'seed-demo-withdrawal-pending' },
+    update: {},
+    create: {
+      id: 'seed-demo-withdrawal-pending',
+      userId: demoUser.id,
+      walletId: withdrawable.id,
+      amount: 100,
+      momoNumber: '233200000001',
+      network: 'MTN',
+      accountName: 'Ama Mensah',
+      status: 'PENDING',
+    },
+  });
+
+  await prisma.kycDocument.upsert({
+    where: { id: 'seed-demo-kyc-pending' },
+    update: {},
+    create: {
+      id: 'seed-demo-kyc-pending',
+      userId: demoUser.id,
+      documentType: 'GHANA_CARD',
+      documentUrl: 'https://example.com/demo-ghana-card.jpg',
+      status: 'PENDING',
+    },
+  });
+
   console.log('Seed complete.');
   console.log('Dev admin login: admin@platform.local / ChangeMe123!  (local dev only — rotate before any shared environment)');
+  console.log('Demo investor: 233200000001 / Investor123!');
 }
 
 main()
