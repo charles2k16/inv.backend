@@ -1,7 +1,16 @@
 import { PrismaClient } from '@prisma/client';
 import argon2 from 'argon2';
 
-const prisma = new PrismaClient();
+// Keep the pool tiny — Supabase session pooler defaults to ~15 clients.
+const prisma = new PrismaClient({
+  datasources: {
+    db: {
+      url: process.env.DATABASE_URL?.includes('?')
+        ? `${process.env.DATABASE_URL}&connection_limit=1`
+        : `${process.env.DATABASE_URL ?? ''}?connection_limit=1`,
+    },
+  },
+});
 
 const PERMISSION_CODES = [
   'users:view', 'users:manage',
@@ -98,23 +107,23 @@ async function main() {
   await prisma.setting.upsert({ where: { key: 'base_currency' }, update: {}, create: { key: 'base_currency', value: 'GHS' } });
 
   // ---- RBAC: a SUPER_ADMIN role with every permission, plus one dev admin ----
-  const permissions = await Promise.all(
-    PERMISSION_CODES.map((code) => prisma.permission.upsert({ where: { code }, update: {}, create: { code } })),
-  );
+  // Sequential upserts — parallel Promise.all exhausts Supabase session pool.
+  const permissions = [];
+  for (const code of PERMISSION_CODES) {
+    permissions.push(await prisma.permission.upsert({ where: { code }, update: {}, create: { code } }));
+  }
   const superAdminRole = await prisma.role.upsert({
     where: { name: 'SUPER_ADMIN' },
     update: {},
     create: { name: 'SUPER_ADMIN', description: 'Full platform access' },
   });
-  await Promise.all(
-    permissions.map((p) =>
-      prisma.rolePermission.upsert({
-        where: { roleId_permissionId: { roleId: superAdminRole.id, permissionId: p.id } },
-        update: {},
-        create: { roleId: superAdminRole.id, permissionId: p.id },
-      }),
-    ),
-  );
+  for (const p of permissions) {
+    await prisma.rolePermission.upsert({
+      where: { roleId_permissionId: { roleId: superAdminRole.id, permissionId: p.id } },
+      update: {},
+      create: { roleId: superAdminRole.id, permissionId: p.id },
+    });
+  }
 
   const devAdminPasswordHash = await argon2.hash('ChangeMe123!', { type: argon2.argon2id });
   const devAdmin = await prisma.adminAccount.upsert({
