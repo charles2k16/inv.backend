@@ -175,6 +175,7 @@ model User {
   mobileNumber     String     @unique @map("mobile_number")
   dateOfBirth      DateTime   @map("date_of_birth") @db.Date
   passwordHash     String     @map("password_hash")
+  pinHash          String?    @map("pin_hash")
   status           UserStatus @default(ACTIVE)
   kycStatus        KycStatus  @default(NOT_SUBMITTED) @map("kyc_status")
   referralCode     String     @unique @map("referral_code")

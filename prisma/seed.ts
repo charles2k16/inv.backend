@@ -133,15 +133,17 @@ async function main() {
 
   // ---- Demo investor + pending deposit so admin queues aren't empty ----
   const demoPasswordHash = await argon2.hash('Investor123!', { type: argon2.argon2id });
+  const demoPinHash = await argon2.hash('258014', { type: argon2.argon2id });
   const demoUser = await prisma.user.upsert({
     where: { mobileNumber: '233200000001' },
-    update: {},
+    update: { pinHash: demoPinHash },
     create: {
       firstName: 'Ama',
       lastName: 'Mensah',
       mobileNumber: '233200000001',
       dateOfBirth: new Date('1995-06-15'),
       passwordHash: demoPasswordHash,
+      pinHash: demoPinHash,
       referralCode: 'DEMOAMAA',
       status: 'ACTIVE',
       kycStatus: 'PENDING',
@@ -217,7 +219,7 @@ async function main() {
 
   console.log('Seed complete.');
   console.log('Dev admin login: admin@platform.local / ChangeMe123!  (local dev only — rotate before any shared environment)');
-  console.log('Demo investor: 233200000001 / Investor123!');
+  console.log('Demo investor: 233200000001 / password Investor123! / PIN 258014');
 }
 
 main()

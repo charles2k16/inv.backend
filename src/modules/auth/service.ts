@@ -81,15 +81,96 @@ export async function login(mobileNumber: string, password: string, deviceLabel?
   const validPassword = await argon2.verify(user.passwordHash, password);
   if (!validPassword) return { success: false as const, errors: [genericError] };
 
+  const { accessToken, refreshToken } = await issueInvestorSession(user, deviceLabel);
+  return { success: true as const, accessToken, refreshToken, user, errors: [] as UserError[] };
+}
+
+const WEAK_PINS = new Set(['000000', '111111', '123456', '654321', '121212', '112233']);
+
+function validatePin(pin: string, confirmPin?: string): UserError[] {
+  const errors: UserError[] = [];
+  if (!/^\d{6}$/.test(pin)) {
+    errors.push({ field: 'pin', code: 'INVALID_PIN', message: 'PIN must be exactly 6 digits.' });
+  } else if (WEAK_PINS.has(pin)) {
+    errors.push({ field: 'pin', code: 'WEAK_PIN', message: 'Choose a less obvious PIN.' });
+  }
+  if (confirmPin !== undefined && pin !== confirmPin) {
+    errors.push({ field: 'confirmPin', code: 'PIN_MISMATCH', message: 'PINs do not match.' });
+  }
+  return errors;
+}
+
+async function issueInvestorSession(user: { id: string }, deviceLabel?: string) {
   const session = await prisma.session.create({ data: { userId: user.id, deviceLabel } });
   const { raw, hash } = generateRefreshToken();
   const expiresAt = new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000);
   await prisma.refreshToken.create({ data: { sessionId: session.id, tokenHash: hash, expiresAt } });
-
   const accessToken = signAccessToken({ sub: user.id, aud: 'investor', sessionId: session.id });
   await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
+  return { accessToken, refreshToken: raw };
+}
 
-  return { success: true as const, accessToken, refreshToken: raw, user, errors: [] as UserError[] };
+export async function loginWithPin(mobileNumber: string, pin: string, deviceLabel?: string) {
+  const genericError: UserError = { code: 'INVALID_CREDENTIALS', message: 'Incorrect mobile number or PIN.' };
+  const user = await prisma.user.findUnique({ where: { mobileNumber } });
+  if (!user || !user.pinHash) {
+    return {
+      success: false as const,
+      errors: user
+        ? [{ code: 'PIN_NOT_SET', message: 'Set up your PIN first — log in with your password once.' }]
+        : [genericError],
+    };
+  }
+
+  if (user.status === 'BANNED' || user.status === 'SUSPENDED') {
+    return {
+      success: false as const,
+      errors: [{ code: 'ACCOUNT_UNAVAILABLE', message: 'This account cannot sign in right now. Please contact support.' }],
+    };
+  }
+
+  if (!/^\d{6}$/.test(pin)) {
+    return { success: false as const, errors: [{ field: 'pin', code: 'INVALID_PIN', message: 'PIN must be exactly 6 digits.' }] };
+  }
+
+  const validPin = await argon2.verify(user.pinHash, pin);
+  if (!validPin) return { success: false as const, errors: [genericError] };
+
+  const { accessToken, refreshToken } = await issueInvestorSession(user, deviceLabel);
+  return { success: true as const, accessToken, refreshToken, user, errors: [] as UserError[] };
+}
+
+export async function setPin(userId: string, pin: string, confirmPin: string) {
+  const errors = validatePin(pin, confirmPin);
+  if (errors.length > 0) return { success: false as const, user: null, errors };
+
+  const pinHash = await argon2.hash(pin, { type: argon2.argon2id });
+  const user = await prisma.user.update({ where: { id: userId }, data: { pinHash } });
+  return { success: true as const, user, errors: [] as UserError[] };
+}
+
+export async function resetPinWithPassword(
+  mobileNumber: string,
+  password: string,
+  pin: string,
+  confirmPin: string,
+) {
+  const genericError: UserError = { code: 'INVALID_CREDENTIALS', message: 'Incorrect mobile number or password.' };
+  const user = await prisma.user.findUnique({ where: { mobileNumber } });
+  if (!user) return { success: false as const, user: null, errors: [genericError] };
+
+  if (user.status === 'BANNED' || user.status === 'SUSPENDED') {
+    return {
+      success: false as const,
+      user: null,
+      errors: [{ code: 'ACCOUNT_UNAVAILABLE', message: 'This account cannot be updated right now. Please contact support.' }],
+    };
+  }
+
+  const validPassword = await argon2.verify(user.passwordHash, password);
+  if (!validPassword) return { success: false as const, user: null, errors: [genericError] };
+
+  return setPin(user.id, pin, confirmPin);
 }
 
 // Admin login mirrors investor login's password-check shape but is

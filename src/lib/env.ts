@@ -3,7 +3,8 @@ import { z } from 'zod';
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1),
-  REDIS_URL: z.string().min(1),
+  // Optional for now — without it, OTP / revoked-token cache use in-memory storage.
+  REDIS_URL: z.string().min(1).optional(),
   JWT_ACCESS_SECRET: z.string().min(16),
   JWT_REFRESH_SECRET: z.string().min(16),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().default(172800),

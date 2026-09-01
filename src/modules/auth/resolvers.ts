@@ -14,6 +14,14 @@ export const authResolvers = {
     register: (_: unknown, { input }: any) =>
       authService.register({ ...input, dateOfBirth: new Date(input.dateOfBirth) }),
     login: (_: unknown, { input }: any) => authService.login(input.mobileNumber, input.password, input.deviceLabel),
+    loginWithPin: (_: unknown, { input }: any) =>
+      authService.loginWithPin(input.mobileNumber, input.pin, input.deviceLabel),
+    setPin: (_: unknown, { input }: any, ctx: GraphQLContext) => {
+      if (!ctx.user) throw new AppError('UNAUTHENTICATED', 'Not authenticated.');
+      return authService.setPin(ctx.user.id, input.pin, input.confirmPin);
+    },
+    resetPinWithPassword: (_: unknown, { input }: any) =>
+      authService.resetPinWithPassword(input.mobileNumber, input.password, input.pin, input.confirmPin),
     adminLogin: (_: unknown, { input }: any) => authService.adminLogin(input.email, input.password),
     requestOtp: (_: unknown, { mobileNumber, purpose }: any) => authService.requestOtp(mobileNumber, purpose),
     verifyOtp: (_: unknown, { mobileNumber, code, purpose }: any) => authService.verifyOtp(mobileNumber, code, purpose),
@@ -32,6 +40,10 @@ export const authResolvers = {
       if (!targetSessionId) throw new AppError('VALIDATION_ERROR', 'No session to log out of.');
       return authService.logout(targetSessionId);
     },
+  },
+  User: {
+    hasPin: (user: { pinHash?: string | null; hasPin?: boolean }) =>
+      typeof user.hasPin === 'boolean' ? user.hasPin : Boolean(user.pinHash),
   },
   // Prisma returns AdminRole / RolePermission join rows; GraphQL expects the
   // nested Role / Permission objects. Unwrap here so every AdminAccount /

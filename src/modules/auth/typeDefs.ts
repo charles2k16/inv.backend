@@ -15,6 +15,7 @@ export const authTypeDefs = /* GraphQL */ `
     status: UserStatus!
     kycStatus: KycStatus!
     referralCode: String!
+    hasPin: Boolean!
     mobileVerifiedAt: DateTime
     lastLoginAt: DateTime
     createdAt: DateTime!
@@ -45,7 +46,18 @@ export const authTypeDefs = /* GraphQL */ `
   type RegisterPayload { success: Boolean! user: User errors: [UserError!]! }
 
   input LoginInput { mobileNumber: String! password: String! deviceLabel: String }
+  input LoginWithPinInput { mobileNumber: String! pin: String! deviceLabel: String }
   type LoginPayload { success: Boolean! accessToken: String refreshToken: String user: User errors: [UserError!]! }
+
+  input SetPinInput { pin: String! confirmPin: String! }
+  type SetPinPayload { success: Boolean! user: User errors: [UserError!]! }
+
+  input ResetPinWithPasswordInput {
+    mobileNumber: String!
+    password: String!
+    pin: String!
+    confirmPin: String!
+  }
 
   input AdminLoginInput { email: String! password: String! }
   type AdminLoginPayload { success: Boolean! accessToken: String refreshToken: String admin: AdminAccount errors: [UserError!]! }
@@ -68,6 +80,9 @@ export const authTypeDefs = /* GraphQL */ `
   extend type Mutation {
     register(input: RegisterInput!): RegisterPayload! @auth(requires: ["public"])
     login(input: LoginInput!): LoginPayload! @auth(requires: ["public"])
+    loginWithPin(input: LoginWithPinInput!): LoginPayload! @auth(requires: ["public"])
+    setPin(input: SetPinInput!): SetPinPayload! @auth(requires: ["investor"])
+    resetPinWithPassword(input: ResetPinWithPasswordInput!): SetPinPayload! @auth(requires: ["public"])
     adminLogin(input: AdminLoginInput!): AdminLoginPayload! @auth(requires: ["public"])
     requestOtp(mobileNumber: String!, purpose: OtpPurpose!): RequestOtpPayload! @auth(requires: ["public"])
     verifyOtp(mobileNumber: String!, code: String!, purpose: OtpPurpose!): VerifyOtpPayload! @auth(requires: ["public"])
