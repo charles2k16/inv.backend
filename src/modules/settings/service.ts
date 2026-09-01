@@ -22,8 +22,8 @@ export async function updateSetting(adminId: string, key: string, value: unknown
         action: 'setting.update',
         entityType: 'Setting',
         entityId: key,
-        beforeState: { value: existing.value },
-        afterState: { value },
+        beforeState: { value: existing.value } as object,
+        afterState: { value } as object,
       },
     });
     return updated;

@@ -5,7 +5,7 @@ export async function listKycDocuments(status?: string) {
   return prisma.kycDocument.findMany({
     where: status ? { status: status as any } : {},
     include: { user: true },
-    orderBy: { createdAt: 'desc' },
+    orderBy: { submittedAt: 'desc' },
     take: 200,
   });
 }
